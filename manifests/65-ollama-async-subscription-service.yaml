@@ -47,7 +47,7 @@ spec:
       containers:
         - name: app
           image: ghcr.io/dotcomrow/ollama-async-subscription-service:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - containerPort: 8080
           env:
