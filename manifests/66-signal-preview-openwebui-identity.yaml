@@ -98,7 +98,7 @@ spec:
           env:
             - name: SIGNAL_RELEASE_CHANNEL
               value: preview
-            - name: SIGNAL_PREVIEW_ANSWER_ENABLED
+            - name: SIGNAL_ANSWER_ENABLED
               value: "true"
             - name: SIGNAL_OPENWEBUI_AUTH_BRIDGE_URL
               value: http://openwebui-auth-bridge.ollama.svc.cluster.local:8080

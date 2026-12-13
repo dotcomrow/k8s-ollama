@@ -1,7 +1,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: signal-preview-openwebui-chat-fence
+  name: signal-openwebui-chat-fence
   namespace: ollama
   annotations:
     argocd.argoproj.io/hook: Sync
@@ -26,7 +26,7 @@ spec:
             - |
               psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
               SET lock_timeout = '5s';
-              CREATE TABLE IF NOT EXISTS openwebui.signal_preview_closed_workspaces (
+              CREATE TABLE IF NOT EXISTS openwebui.signal_closed_workspaces (
                 workspace_id uuid PRIMARY KEY,
                 closed_at timestamptz NOT NULL DEFAULT now()
               );
