@@ -22,7 +22,9 @@ data:
     import jwt
     import psycopg2
     import threading
+    import urllib.error
     import urllib.request
+    from uuid import UUID
     from fastapi import Body, FastAPI, Form, HTTPException
 
     ISSUER = os.environ.get("KEYCLOAK_ISSUER", "https://auth.suncoast.systems/realms/external")
@@ -41,6 +43,11 @@ data:
         for value in os.environ.get("ALLOWED_MEMBERSHIP_ROLES", "").split(",")
         if value.strip()
     )
+    PREVIEW_REQUIRED_MEMBERSHIP_ROLES = frozenset(
+        value.strip().lower()
+        for value in os.environ.get("PREVIEW_REQUIRED_MEMBERSHIP_ROLES", "").split(",")
+        if value.strip()
+    )
     MODEL_ACCESS_IDS = tuple(
         value.strip()
         for value in os.environ.get("MODEL_ACCESS_IDS", "").split(",")
@@ -51,6 +58,14 @@ data:
     _jwks_lock = threading.Lock()
 
     app = FastAPI()
+    cleanup_app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    OPENWEBUI_CHATS = "http://open-webui.ollama.svc.cluster.local:80/api/v1/chats"
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    cleanup_http = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def parse_duration(value: str) -> int:
         # Supports s, m, h, d, w. Defaults to 4w if invalid.
@@ -147,6 +162,11 @@ data:
         if isinstance(suncoast, dict):
             add(suncoast.get("roles"))
         return roles
+
+    def has_approved_membership(roles: set[str]) -> bool:
+        return bool(ALLOWED_MEMBERSHIP_ROLES.intersection(roles)) or (
+            bool(PREVIEW_REQUIRED_MEMBERSHIP_ROLES) and PREVIEW_REQUIRED_MEMBERSHIP_ROLES.issubset(roles)
+        )
 
     def resolve_user_id(cur, sub: str, email: str) -> str:
         # OpenWebUI assigns its own UUID when an OIDC user first signs in. Match
@@ -312,8 +332,8 @@ data:
         finally:
             conn.close()
 
-    def mint_webui_token(user_id: str):
-        ttl = parse_duration(JWT_EXPIRES_IN)
+    def mint_webui_token(user_id: str, ttl: int | None = None):
+        ttl = parse_duration(JWT_EXPIRES_IN) if ttl is None else ttl
         exp = int(time.time()) + ttl
         payload = {"id": user_id, "exp": exp, "jti": str(uuid.uuid4())}
         token = jwt.encode(payload, WEBUI_SECRET_KEY, algorithm="HS256")
@@ -381,7 +401,7 @@ data:
         stable_subject = stable_subject.strip()
 
         email = decoded.get("email") or decoded.get("preferred_username") or f"{stable_subject}@idp.local"
-        authorized = bool(ALLOWED_MEMBERSHIP_ROLES.intersection(membership_roles(decoded)))
+        authorized = has_approved_membership(membership_roles(decoded))
         if not authorized:
             revoke_existing_model_access(stable_subject, email)
             raise HTTPException(status_code=403, detail="Approved application membership required")
@@ -422,6 +442,59 @@ data:
             "expires_in": ttl,
             "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
         }
+
+    def pending_preview_chats(user: str, workspace: str) -> list[str]:
+        conn = psycopg2.connect(DATABASE_URL, connect_timeout=5, options="-c statement_timeout=5000")
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM chat WHERE user_id = %s AND variables::jsonb ->> 'workspace_id' = %s ORDER BY id",
+                    (user, workspace),
+                )
+                return [row[0] for row in cur.fetchall()]
+        finally:
+            conn.close()
+
+    def delete_preview_chat(token: str, chat_id: str, timeout: float) -> bool:
+        if str(UUID(chat_id)) != chat_id:
+            raise ValueError("Unexpected OpenWebUI chat identifier")
+        request = urllib.request.Request(
+            f"{OPENWEBUI_CHATS}/{chat_id}", method="DELETE",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        try:
+            with cleanup_http.open(request, timeout=timeout) as response:
+                return json.load(response) is True
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return True
+            raise
+
+    @cleanup_app.get("/healthz")
+    def cleanup_health():
+        return {"ok": True}
+
+    @cleanup_app.post("/internal/preview-workspace-chats/purge")
+    def purge_preview_workspace_chats(workspace_id: UUID = Body(...), user_id: UUID = Body(...)):
+        # The separate Linkerd listener accepts only Research Processing, which
+        # checks the archived workspace binding before calling this endpoint.
+        # The short-lived OpenWebUI token stays inside this worker.
+        workspace, user = str(workspace_id), str(user_id)
+        deadline = time.monotonic() + 30
+        try:
+            chats = pending_preview_chats(user, workspace)
+            if not chats:
+                return {"result": "purged"}
+            token, _ = mint_webui_token(user, ttl=45)
+            for chat_id in chats:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not delete_preview_chat(token, chat_id, min(remaining, 8)):
+                    raise RuntimeError("OpenWebUI did not confirm a chat deletion")
+            if pending_preview_chats(user, workspace):
+                raise RuntimeError("Workspace chats remain")
+            return {"result": "purged"}
+        except Exception:
+            raise HTTPException(status_code=503, detail="Preview workspace chat cleanup incomplete")
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -464,6 +537,8 @@ spec:
               # Comma-separated Google group-derived Suncoast roles for every
               # application allowed to use this shared OpenWebUI bridge.
               value: "research_application_users"
+            - name: PREVIEW_REQUIRED_MEMBERSHIP_ROLES
+              value: "suncoast-research-preview-testers,suncoast-research-storage-1gb"
             - name: MODEL_ACCESS_IDS
               value: "qwen3:14b"
           envFrom:
@@ -480,6 +555,37 @@ spec:
               pip install --no-cache-dir -r /app/requirements.txt >/dev/null
               export PYTHONPATH=/app
               python -m uvicorn app:app --app-dir /app --host 0.0.0.0 --port 8080
+          volumeMounts:
+            - name: app
+              mountPath: /app
+        - name: openwebui-preview-cleanup
+          image: python:3.11-slim
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: openwebui-db-url, key: DATABASE_URL }
+            - name: WEBUI_SECRET_KEY
+              valueFrom:
+                secretKeyRef: { name: openwebui-oidc-secrets, key: WEBUI_SECRET_KEY }
+          ports:
+            - name: preview-cleanup
+              containerPort: 8081
+          command: ["/bin/sh","-c"]
+          args:
+            - |
+              set -e
+              pip install --no-cache-dir -r /app/requirements.txt >/dev/null
+              exec python -m uvicorn app:cleanup_app --app-dir /app --host 0.0.0.0 --port 8081
+          startupProbe:
+            httpGet: &cleanupHealth { path: /healthz, port: preview-cleanup }
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: *cleanupHealth
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { cpu: 250m, memory: 192Mi }
           volumeMounts:
             - name: app
               mountPath: /app
@@ -500,4 +606,7 @@ spec:
     - name: http
       port: 8080
       targetPort: 8080
+    - name: preview-cleanup
+      port: 8081
+      targetPort: preview-cleanup
   type: ClusterIP
