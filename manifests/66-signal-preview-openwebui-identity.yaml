@@ -87,6 +87,8 @@ spec:
             - secretRef:
                 name: signal-preview-openwebui-identity
           env:
+            - name: SIGNAL_RELEASE_CHANNEL
+              value: preview
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef: { name: openwebui-db-url, key: DATABASE_URL }
