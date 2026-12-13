@@ -79,6 +79,8 @@ spec:
           namespace: research
         - name: research-processing-service
           namespace: research
+        - name: signal-preview-openwebui-identity
+          namespace: ollama
 ---
 apiVersion: policy.linkerd.io/v1beta1
 kind: Server
