@@ -1,0 +1,33 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: signal-openwebui-chat-fence
+  namespace: ollama
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      containers:
+        - name: schema
+          image: postgres:16-alpine
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: openwebui-db-url, key: DATABASE_URL}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+              SET lock_timeout = '5s';
+              CREATE TABLE IF NOT EXISTS openwebui.signal_closed_workspaces (
+                workspace_id uuid PRIMARY KEY,
+                closed_at timestamptz NOT NULL DEFAULT now()
+              );
+              SQL

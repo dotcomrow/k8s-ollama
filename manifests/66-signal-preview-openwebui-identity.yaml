@@ -1,6 +1,13 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
+  name: signal-preview-openwebui-identity
+  namespace: ollama
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
   name: signal-preview-openwebui-identity-externalsecrets
   namespace: ollama
   annotations:
@@ -69,6 +76,8 @@ spec:
       annotations:
         linkerd.io/inject: "enabled"
     spec:
+      serviceAccountName: signal-preview-openwebui-identity
+      terminationGracePeriodSeconds: 160
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -89,6 +98,12 @@ spec:
           env:
             - name: SIGNAL_RELEASE_CHANNEL
               value: preview
+            - name: SIGNAL_ANSWER_ENABLED
+              value: "true"
+            - name: SIGNAL_OPENWEBUI_AUTH_BRIDGE_URL
+              value: http://openwebui-auth-bridge.ollama.svc.cluster.local:8080
+            - name: SIGNAL_OPENWEBUI_BASE_URL
+              value: http://open-webui.ollama.svc.cluster.local:80
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef: { name: openwebui-db-url, key: DATABASE_URL }

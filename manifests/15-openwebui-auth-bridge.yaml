@@ -17,6 +17,7 @@ data:
     import time
     import uuid
     import json
+    from contextlib import closing
     import hashlib
     import bcrypt
     import jwt
@@ -444,16 +445,20 @@ data:
         }
 
     def pending_preview_chats(user: str, workspace: str) -> list[str]:
-        conn = psycopg2.connect(DATABASE_URL, connect_timeout=5, options="-c statement_timeout=5000")
-        try:
+        # Close the workspace under the same lock used by Kafka chat creation.
+        # Commit the fence before any external chat deletion starts.
+        with closing(psycopg2.connect(DATABASE_URL, connect_timeout=5, options="-c statement_timeout=5000")) as conn, conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("signal-answer:" + workspace,))
                 cur.execute(
-                    "SELECT id FROM chat WHERE user_id = %s AND variables::jsonb ->> 'workspace_id' = %s ORDER BY id",
+                    "INSERT INTO openwebui.signal_closed_workspaces(workspace_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (workspace,),
+                )
+                cur.execute(
+                    "SELECT id FROM openwebui.chat WHERE user_id = %s AND variables::jsonb ->> 'workspace_id' = %s ORDER BY id",
                     (user, workspace),
                 )
                 return [row[0] for row in cur.fetchall()]
-        finally:
-            conn.close()
 
     def delete_preview_chat(token: str, chat_id: str, timeout: float) -> bool:
         if str(UUID(chat_id)) != chat_id:
@@ -520,7 +525,7 @@ spec:
       annotations:
         # Force the currently mounted bridge source to be loaded by the Python
         # process. Future ConfigMap and Secret changes are handled by Reloader.
-        platform.suncoast.systems/config-revision: "f3c5bfdad3fa0ed88dffe47e401632ac59747050"
+        platform.suncoast.systems/config-revision: "signal-answer-fence-v1"
     spec:
       containers:
         - name: openwebui-auth-bridge
