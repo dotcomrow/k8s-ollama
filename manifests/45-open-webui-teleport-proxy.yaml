@@ -70,6 +70,12 @@ data:
 
         # Everything else -> OpenWebUI directly
         location / {
+          # OIDC redirects can return several Set-Cookie headers. nginx reads
+          # the full response header block even with response buffering off.
+          proxy_buffer_size 32k;
+          proxy_buffers 8 16k;
+          proxy_busy_buffers_size 32k;
+
           proxy_http_version 1.1;
           proxy_set_header Host $host;
           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
