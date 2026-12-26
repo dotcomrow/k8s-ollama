@@ -257,7 +257,7 @@ spec:
             failureThreshold: 6
           resources:
             requests:
-              cpu: "3"
+              cpu: "2"
               memory: "12Gi"
               nvidia.com/gpu: 1
             limits:
