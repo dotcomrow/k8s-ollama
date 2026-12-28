@@ -51,3 +51,9 @@ The generated `openwebui-db-url` Secret points OpenWebUI, its authentication
 bridge, and database reconciliation Jobs to the internal
 `openwebui-postgres.ollama.svc.cluster.local` tunnel Service. OpenWebUI's NFS
 model and cache volumes remain on the Kubernetes platform.
+
+## License
+
+Original work in this repository is licensed under the
+[GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+Third-party materials and files with separate license notices retain their own terms.
